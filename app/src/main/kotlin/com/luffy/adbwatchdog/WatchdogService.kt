@@ -30,6 +30,8 @@ class WatchdogService : LifecycleService() {
     private var recoveryJob: Job? = null
     private var netCallback: ConnectivityManager.NetworkCallback? = null
     private var settingsObserver: ContentObserver? = null
+    private var verifyTick = 0
+    private var lastFailureAt = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -127,36 +129,50 @@ class WatchdogService : LifecycleService() {
         settingsObserver = null
     }
 
-    /** 合并触发：同一时间只跑一个恢复任务，内部重试 3 次（每次间隔 1.5 秒）。 */
+    /**
+     * 合并触发：同一时间只跑一个恢复任务。
+     * Android 17 起无线调试要过可信网络校验并由系统分配 TLS 端口，所以：
+     *  - 先等 1.8 秒让系统的网络切换/自启流程落定，不再抢它的状态机；
+     *  - 是否成功由 [AdbWifiController.recover] 用 mDNS 端口验证（而不是只看 flag）；
+     *  - 失败后退避 60 秒，避免对着系统猛刷开关。
+     */
     private fun maybeRecover(reason: String) {
         if (recoveryJob?.isActive == true) return
         recoveryJob = lifecycleScope.launch {
             Log.i(TAG, "Recovery trigger: $reason")
             val p = prefs(this@WatchdogService)
-            delay(500) // 给系统一点时间（Wi-Fi 握手 / 设置写入落地）
-            repeat(3) { attempt ->
-                if (!p.getBoolean(KEY_ENABLED, false)) return@launch
-                if (AdbWifiController.isEnabled(this@WatchdogService)) {
+            val now = System.currentTimeMillis()
+            if (lastFailureAt > 0 && now - lastFailureAt < 60_000) {
+                Log.i(TAG, "Skip recovery ($reason): failure back-off")
+                return@launch
+            }
+            delay(1800) // 给系统落定的时间（Wi-Fi 握手 / 可信网络判断 / 系统自启）
+            if (!p.getBoolean(KEY_ENABLED, false)) return@launch
+            if (!AdbWifiController.isWifiConnected(this@WatchdogService)) {
+                updateNotification(R.string.notif_paused_no_wifi)
+                return@launch
+            }
+            updateNotification(R.string.notif_recovering)
+            val outcome = AdbWifiController.recover(this@WatchdogService)
+            when (outcome) {
+                null -> {
+                    Log.w(TAG, "Recovery failed")
+                    lastFailureAt = System.currentTimeMillis()
+                    incrementCounter(p, KEY_FAILURES)
+                    updateNotification(R.string.notif_needs_confirm)
+                }
+                AdbWifiController.Strategy.PausedNoWifi -> updateNotification(R.string.notif_paused_no_wifi)
+                AdbWifiController.Strategy.AlreadyOn -> {
+                    lastFailureAt = 0
                     updateNotification(R.string.notif_up)
-                    return@launch
                 }
-                if (!AdbWifiController.isWifiConnected(this@WatchdogService)) {
-                    updateNotification(R.string.notif_paused_no_wifi)
-                    return@launch
-                }
-                updateNotification(R.string.notif_recovering)
-                val outcome = AdbWifiController.recover(this@WatchdogService)
-                if (outcome != null && outcome != AdbWifiController.Strategy.PausedNoWifi) {
-                    Log.i(TAG, "Recovered via $outcome (attempt ${attempt + 1})")
+                else -> {
+                    Log.i(TAG, "Recovered via $outcome")
+                    lastFailureAt = 0
                     incrementCounter(p, KEY_RECOVERIES)
                     updateNotification(R.string.notif_up)
-                    return@launch
                 }
-                Log.w(TAG, "Recovery attempt ${attempt + 1} failed")
-                delay(1500)
             }
-            incrementCounter(p, KEY_FAILURES)
-            updateNotification(R.string.notif_down)
         }
     }
 
@@ -177,6 +193,12 @@ class WatchdogService : LifecycleService() {
                 }
             } else {
                 updateNotification(R.string.notif_up)
+                // 约每 2 分钟做一次"端口是否真的在"的复核：捕捉 Android 17 的半启动状态
+                verifyTick++
+                if (verifyTick >= 4) {
+                    verifyTick = 0
+                    maybeRecover("verify")
+                }
             }
             delay(intervalMs)
         }
