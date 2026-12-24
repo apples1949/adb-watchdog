@@ -56,4 +56,5 @@
     <string name="notif_down">无线调试：已关闭</string>
     <string name="notif_recovering">无线调试：恢复中</string>
     <string name="notif_paused_no_wifi">无线调试：已暂停（无 Wi-Fi）</string>
+    <string name="notif_needs_confirm">无线调试：恢复未生效，请到无线调试页重新开启（可能需确认此网络）</string>
 </resources>
