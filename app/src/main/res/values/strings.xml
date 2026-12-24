@@ -56,4 +56,5 @@
     <string name="notif_down">Wireless ADB: down</string>
     <string name="notif_recovering">Wireless ADB: recovering</string>
     <string name="notif_paused_no_wifi">Wireless ADB: paused (no Wi-Fi)</string>
+    <string name="notif_needs_confirm">Wireless ADB: not recovered — reopen Wireless debugging to confirm this network</string>
 </resources>
