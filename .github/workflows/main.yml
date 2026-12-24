@@ -67,7 +67,9 @@ jobs:
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK" > cert.txt
           cat cert.txt
           EXPECTED=$(tr -d '[:space:]' < .github/android-signing-certificate.sha256)
-          ACTUAL=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' cert.txt)
+          # apksigner 不同版本前缀不同（旧版 "Signer #1"，新版 "V2 Signer:"），
+          # 按包含 "certificate SHA-256 digest:" 的行取摘要，兼容两种格式
+          ACTUAL=$(sed -n 's/^.*certificate SHA-256 digest: //p' cert.txt | head -1 | tr -d '[:space:]')
           echo "expected=$EXPECTED actual=$ACTUAL"
           test "$ACTUAL" = "$EXPECTED"
           "$BUILD_TOOLS/aapt" dump badging "$APK" > badging.txt
